@@ -1,0 +1,37 @@
+name: Docker Acceptance
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  docker-acceptance:
+    runs-on: ubuntu-latest
+    env:
+      APP_IMAGE: ${{ vars.ITMO_APP_IMAGE || 'itmo-prices:local' }}
+      GO_BUILD_IMAGE: ${{ vars.ITMO_GO_BUILD_IMAGE || 'golang:1.23.3-alpine' }}
+      POSTGRES_IMAGE: ${{ vars.ITMO_POSTGRES_IMAGE || 'postgres:15' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build application image
+        run: ./scripts/prepare.sh
+      - name: Start application and PostgreSQL containers
+        id: start
+        env:
+          CI_VALIDATOR_PASSWORD: ${{ secrets.ITMO_VALIDATOR_PASSWORD }}
+        run: |
+          if [[ -n "$CI_VALIDATOR_PASSWORD" ]]; then
+            export POSTGRES_PASSWORD="$CI_VALIDATOR_PASSWORD"
+          fi
+          ./scripts/run.sh --local
+      - name: Test Level 1
+        if: ${{ !cancelled() && steps.start.outcome == 'success' }}
+        run: bash scripts/tests.sh 1
+      - name: Test Level 2
+        if: ${{ !cancelled() && steps.start.outcome == 'success' }}
+        run: bash scripts/tests.sh 2
+      - name: Test Level 3
+        if: ${{ !cancelled() && steps.start.outcome == 'success' }}
+        run: bash scripts/tests.sh 3
