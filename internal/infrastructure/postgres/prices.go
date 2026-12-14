@@ -104,7 +104,7 @@ func insertPrices(ctx context.Context, tx *sql.Tx, records []domain.PriceRecord)
 		}
 		base := len(args)
 		fmt.Fprintf(&query, "($%d,$%d,$%d,$%d,$%d)", base+1, base+2, base+3, base+4, base+5)
-		args = append(args, record.ProductID().Int64(), record.Name(), record.Category(), record.Price().String(), record.Created().String())
+		args = append(args, record.ProductID, record.Name, record.Category, record.Price.String(), record.Created)
 	}
 	query.WriteString(" ON CONFLICT (name, category, price) DO NOTHING")
 	result, err := tx.ExecContext(ctx, query.String(), args...)
@@ -125,20 +125,21 @@ func (s Prices) visit(ctx context.Context, filters domain.Filters, emit func(app
 	var query strings.Builder
 	query.WriteString(`SELECT id, name, category, price::text, to_char(create_date, 'YYYY-MM-DD') FROM prices WHERE TRUE`)
 	args := make([]any, 0, 4)
-	for _, bound := range []struct {
-		expression string
-		value      any
-		provided   bool
-	}{
-		{"create_date >=", filters.Start().String(), filters.Start().String() != ""},
-		{"create_date <=", filters.End().String(), filters.End().String() != ""},
-		{"price >=", filters.Min(), filters.Min() != 0},
-		{"price <=", filters.Max(), filters.Max() != 0},
-	} {
-		if bound.provided {
-			args = append(args, bound.value)
-			fmt.Fprintf(&query, " AND %s $%d", bound.expression, len(args))
-		}
+	addFilter := func(condition string, value any) {
+		args = append(args, value)
+		fmt.Fprintf(&query, " AND %s $%d", condition, len(args))
+	}
+	if filters.Start != "" {
+		addFilter("create_date >=", filters.Start)
+	}
+	if filters.End != "" {
+		addFilter("create_date <=", filters.End)
+	}
+	if filters.Min != 0 {
+		addFilter("price >=", filters.Min)
+	}
+	if filters.Max != 0 {
+		addFilter("price <=", filters.Max)
 	}
 	query.WriteString(" ORDER BY id, create_date, name, category, price")
 	rows, err := s.db.QueryContext(ctx, query.String(), args...)

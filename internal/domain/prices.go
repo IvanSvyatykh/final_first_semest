@@ -11,7 +11,7 @@ import (
 
 const (
 	dateLayout    = "2006-01-02"
-	MaxLabelBytes = 256
+	maxLabelBytes = 256
 )
 
 var (
@@ -28,10 +28,6 @@ var (
 	digits  = regexp.MustCompile(`^[0-9]+$`)
 	decimal = regexp.MustCompile(`^[0-9]{1,16}(\.[0-9]{1,2})?$`)
 )
-
-type ProductID struct{ value int64 }
-
-func (id ProductID) Int64() int64 { return id.value }
 
 type Price struct{ text string }
 
@@ -51,22 +47,14 @@ func (price Price) normalized() string {
 	return whole + "." + fraction
 }
 
-type Date struct{ text string }
-
-func (date Date) String() string { return date.text }
-
+// PriceRecord is populated by NewPriceRecord after checking all input fields.
 type PriceRecord struct {
-	id             ProductID
-	name, category string
-	price          Price
-	created        Date
+	ProductID int64
+	Name      string
+	Category  string
+	Price     Price
+	Created   string
 }
-
-func (r PriceRecord) ProductID() ProductID { return r.id }
-func (r PriceRecord) Name() string         { return r.name }
-func (r PriceRecord) Category() string     { return r.category }
-func (r PriceRecord) Price() Price         { return r.price }
-func (r PriceRecord) Created() Date        { return r.created }
 
 type DuplicateKey struct {
 	name, category, price string
@@ -74,7 +62,7 @@ type DuplicateKey struct {
 
 // DuplicateKey uses numeric price equality and preserves case and spaces in labels.
 func (r PriceRecord) DuplicateKey() DuplicateKey {
-	return DuplicateKey{r.name, r.category, r.price.normalized()}
+	return DuplicateKey{name: r.Name, category: r.Category, price: r.Price.normalized()}
 }
 
 func NewPriceRecord(id, name, category, price, created string) (PriceRecord, error) {
@@ -91,24 +79,26 @@ func NewPriceRecord(id, name, category, price, created string) (PriceRecord, err
 	if !decimal.MatchString(price) || strings.Trim(price, "0.") == "" {
 		return PriceRecord{}, ErrPrice
 	}
-	date, err := parseDate(created)
-	if err != nil {
-		return PriceRecord{}, err
+	if !validDate(created) {
+		return PriceRecord{}, ErrDate
 	}
-	return PriceRecord{ProductID{number}, name, category, Price{price}, date}, nil
+	return PriceRecord{
+		ProductID: number,
+		Name:      name,
+		Category:  category,
+		Price:     Price{text: price},
+		Created:   created,
+	}, nil
 }
 
 func validLabel(value string) bool {
-	return len(value) <= MaxLabelBytes && strings.TrimSpace(value) != "" &&
+	return len(value) <= maxLabelBytes && strings.TrimSpace(value) != "" &&
 		utf8.ValidString(value) && !strings.ContainsRune(value, 0)
 }
 
-func parseDate(value string) (Date, error) {
+func validDate(value string) bool {
 	date, err := time.Parse(dateLayout, value)
-	if err != nil || date.Year() < 1 || date.Format(dateLayout) != value {
-		return Date{}, ErrDate
-	}
-	return Date{value}, nil
+	return err == nil && date.Year() >= 1 && date.Format(dateLayout) == value
 }
 
 func positiveInteger(value string) (int64, error) {
@@ -123,45 +113,35 @@ func positiveInteger(value string) (int64, error) {
 }
 
 type Filters struct {
-	start, end Date
-	min, max   int64
+	Start string
+	End   string
+	Min   int64
+	Max   int64
 }
 
-func (f Filters) Start() Date { return f.start }
-func (f Filters) End() Date   { return f.end }
-func (f Filters) Min() int64  { return f.min }
-func (f Filters) Max() int64  { return f.max }
-
 func NewFilters(start, end, min, max string) (Filters, error) {
-	var filters Filters
-	for _, bound := range []struct {
-		value string
-		date  *Date
-	}{{start, &filters.start}, {end, &filters.end}} {
-		if bound.value != "" {
-			date, err := parseDate(bound.value)
-			if err != nil {
-				return Filters{}, err
-			}
-			*bound.date = date
+	if (start != "" && !validDate(start)) || (end != "" && !validDate(end)) {
+		return Filters{}, ErrDate
+	}
+
+	filters := Filters{Start: start, End: end}
+	var err error
+	if min != "" {
+		filters.Min, err = positiveInteger(min)
+		if err != nil {
+			return Filters{}, err
 		}
 	}
-	for _, bound := range []struct {
-		value string
-		price *int64
-	}{{min, &filters.min}, {max, &filters.max}} {
-		if bound.value != "" {
-			price, err := positiveInteger(bound.value)
-			if err != nil {
-				return Filters{}, err
-			}
-			*bound.price = price
+	if max != "" {
+		filters.Max, err = positiveInteger(max)
+		if err != nil {
+			return Filters{}, err
 		}
 	}
 	if end != "" && start > end {
 		return Filters{}, ErrDateRange
 	}
-	if filters.max != 0 && filters.min > filters.max {
+	if filters.Max != 0 && filters.Min > filters.Max {
 		return Filters{}, ErrPriceRange
 	}
 	return filters, nil

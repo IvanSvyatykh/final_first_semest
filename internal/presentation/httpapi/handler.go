@@ -30,7 +30,12 @@ type Handler struct {
 }
 
 func NewHandler(importPrices application.ImportPrices, exportPrices application.ExportPrices, logger *slog.Logger, options Options) http.Handler {
-	handler := Handler{importPrices, exportPrices, logger, options}
+	handler := Handler{
+		importPrices: importPrices,
+		exportPrices: exportPrices,
+		logger:       logger,
+		options:      options,
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/v0/prices", handler)
 	return mux
@@ -171,20 +176,18 @@ func parseFilters(raw string) (application.ExportInput, error) {
 	if err != nil {
 		return application.ExportInput{}, application.ErrFilters
 	}
-	for _, field := range []struct {
-		name string
-		err  error
-	}{
-		{"start", domain.ErrDate},
-		{"end", domain.ErrDate},
-		{"min", domain.ErrPriceBound},
-		{"max", domain.ErrPriceBound},
-	} {
-		if values, exists := query[field.name]; exists && (len(values) != 1 || values[0] == "") {
-			return application.ExportInput{}, field.err
-		}
+	if invalidFilter(query, "start") || invalidFilter(query, "end") {
+		return application.ExportInput{}, domain.ErrDate
+	}
+	if invalidFilter(query, "min") || invalidFilter(query, "max") {
+		return application.ExportInput{}, domain.ErrPriceBound
 	}
 	return application.NewExportInput(query.Get("start"), query.Get("end"), query.Get("min"), query.Get("max"))
+}
+
+func invalidFilter(query url.Values, key string) bool {
+	values, present := query[key]
+	return present && (len(values) != 1 || values[0] == "")
 }
 
 func (h Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -219,37 +222,35 @@ func (h Handler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) writeFailure(w http.ResponseWriter, r *http.Request, err error, operation string) {
-	switch {
-	case errors.Is(err, application.ErrLimit):
+	if errors.Is(err, application.ErrLimit) {
 		h.writeError(w, http.StatusRequestEntityTooLarge, application.ErrLimit.Error())
-	case errors.Is(err, application.ErrArchive):
-		h.writeError(w, http.StatusBadRequest, application.ErrArchive.Error())
-	case errors.Is(err, application.ErrArchiveType):
-		h.writeError(w, http.StatusBadRequest, application.ErrArchiveType.Error())
-	case errors.Is(err, application.ErrCSV):
-		h.writeError(w, http.StatusBadRequest, application.ErrCSV.Error())
-	case errors.Is(err, domain.ErrDateRange):
-		h.writeError(w, http.StatusBadRequest, domain.ErrDateRange.Error())
-	case errors.Is(err, domain.ErrPriceRange):
-		h.writeError(w, http.StatusBadRequest, domain.ErrPriceRange.Error())
-	case errors.Is(err, domain.ErrDate):
-		h.writeError(w, http.StatusBadRequest, domain.ErrDate.Error())
-	case errors.Is(err, domain.ErrPriceBound):
-		h.writeError(w, http.StatusBadRequest, domain.ErrPriceBound.Error())
-	case errors.Is(err, domain.ErrPriceBoundRange):
-		h.writeError(w, http.StatusBadRequest, domain.ErrPriceBoundRange.Error())
-	case errors.Is(err, application.ErrFilters):
-		h.writeError(w, http.StatusBadRequest, application.ErrFilters.Error())
-	case errors.Is(err, errUpload):
-		h.writeError(w, http.StatusBadRequest, errUpload.Error())
-	default:
-		h.logger.ErrorContext(r.Context(), "prices request failed", "operation", operation)
-		message := "could not import prices"
-		if operation == "export" {
-			message = application.ErrExport.Error()
-		}
-		h.writeError(w, http.StatusInternalServerError, message)
+		return
 	}
+
+	for _, clientError := range []error{
+		application.ErrArchive,
+		application.ErrArchiveType,
+		application.ErrCSV,
+		domain.ErrDateRange,
+		domain.ErrPriceRange,
+		domain.ErrDate,
+		domain.ErrPriceBound,
+		domain.ErrPriceBoundRange,
+		application.ErrFilters,
+		errUpload,
+	} {
+		if errors.Is(err, clientError) {
+			h.writeError(w, http.StatusBadRequest, clientError.Error())
+			return
+		}
+	}
+
+	h.logger.ErrorContext(r.Context(), "prices request failed", "operation", operation)
+	message := "could not import prices"
+	if operation == "export" {
+		message = application.ErrExport.Error()
+	}
+	h.writeError(w, http.StatusInternalServerError, message)
 }
 
 func (h Handler) writeError(w http.ResponseWriter, status int, message string) {

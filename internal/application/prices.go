@@ -128,7 +128,12 @@ type ExportRepository interface {
 }
 
 type ExportDestination interface {
-	Write(io.Writer, func(func(ExportRow) error) error) error
+	OpenExport(io.Writer) (ExportWriter, error)
+}
+
+type ExportWriter interface {
+	WriteRow(ExportRow) error
+	Finish() error
 }
 
 type ExportPrices struct {
@@ -141,10 +146,14 @@ func NewExportPrices(repository ExportRepository, destination ExportDestination)
 }
 
 func (useCase ExportPrices) Execute(ctx context.Context, input ExportInput, output io.Writer) error {
-	err := useCase.destination.Write(output, func(emit func(ExportRow) error) error {
-		return useCase.repository.Visit(ctx, input.filters, emit)
-	})
+	writer, err := useCase.destination.OpenExport(output)
 	if err != nil {
+		return fmt.Errorf("%w: %w", ErrExport, err)
+	}
+	if err := useCase.repository.Visit(ctx, input.filters, writer.WriteRow); err != nil {
+		return fmt.Errorf("%w: %w", ErrExport, err)
+	}
+	if err := writer.Finish(); err != nil {
 		return fmt.Errorf("%w: %w", ErrExport, err)
 	}
 	return nil

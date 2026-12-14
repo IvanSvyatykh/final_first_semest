@@ -209,24 +209,34 @@ func isCSVEntry(name string) bool {
 	return path.Base(name) == "data.csv" || path.Clean(name) == "test_data.csv"
 }
 
-func (a Archive) Write(w io.Writer, export func(func(application.ExportRow) error) error) error {
+func (a Archive) OpenExport(w io.Writer) (application.ExportWriter, error) {
 	zw := zip.NewWriter(w)
 	entry, err := zw.Create("data.csv")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	writer := csv.NewWriter(entry)
 	if err := writer.Write(header()); err != nil {
+		return nil, err
+	}
+	return &exportWriter{csv: writer, zip: zw}, nil
+}
+
+type exportWriter struct {
+	csv *csv.Writer
+	zip *zip.Writer
+}
+
+func (w *exportWriter) WriteRow(row application.ExportRow) error {
+	return w.csv.Write([]string{
+		strconv.FormatInt(row.ProductID, 10), row.Name, row.Category, row.Price, row.Created,
+	})
+}
+
+func (w *exportWriter) Finish() error {
+	w.csv.Flush()
+	if err := w.csv.Error(); err != nil {
 		return err
 	}
-	if err := export(func(row application.ExportRow) error {
-		return writer.Write([]string{strconv.FormatInt(row.ProductID, 10), row.Name, row.Category, row.Price, row.Created})
-	}); err != nil {
-		return err
-	}
-	writer.Flush()
-	if err := writer.Error(); err != nil {
-		return err
-	}
-	return zw.Close()
+	return w.zip.Close()
 }
